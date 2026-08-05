@@ -10,3 +10,5 @@ type Registry interface {
 	GetAvailableTools() []schema.ToolDefinition
 	Execute(ctx context.Context, call schema.ToolCall) schema.ToolResult
 }
+
+//test
