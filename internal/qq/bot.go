@@ -28,6 +28,8 @@ type Bot struct {
 	engine      *engine.AgentEngine
 	tokenSource oauth2.TokenSource
 	intents     dto.Intent
+	reporterMu  sync.RWMutex
+	r           *Reporter
 }
 
 // NewBot initializes the QQ access-token source and registers Gateway handlers.
@@ -77,6 +79,9 @@ func (b *Bot) handleGroupATMessage(_ *dto.WSPayload, data *dto.WSGroupATMessageD
 	if prompt == "" {
 		return nil
 	}
+	if b.resolveApprovalCommand(prompt) {
+		return nil
+	}
 
 	log.Printf("[QQ] 收到群 %s 的 @ 消息", data.GroupID)
 	reporter := newGroupReporter(b.api, data.GroupID, data.ID)
@@ -91,6 +96,9 @@ func (b *Bot) handleC2CMessage(_ *dto.WSPayload, data *dto.WSC2CMessageData) err
 
 	prompt := strings.TrimSpace(data.Content)
 	if prompt == "" {
+		return nil
+	}
+	if b.resolveApprovalCommand(prompt) {
 		return nil
 	}
 
@@ -111,8 +119,39 @@ func (b *Bot) getSession(id, prompt string) *ctxpkg.Session {
 }
 
 func (b *Bot) runAgent(session *ctxpkg.Session, reporter *Reporter) {
+	b.reporterMu.Lock()
+	b.r = reporter
+	b.reporterMu.Unlock()
+
 	if err := b.engine.Run(context.Background(), session, reporter); err != nil {
 		reporter.send(fmt.Sprintf("Agent 运行失败: %v", err))
+	}
+}
+
+// Reporter returns the conversation reporter used to request dangerous-action approval.
+func (b *Bot) Reporter() *Reporter {
+	b.reporterMu.RLock()
+	defer b.reporterMu.RUnlock()
+	return b.r
+}
+
+func (b *Bot) resolveApprovalCommand(prompt string) bool {
+	fields := strings.Fields(prompt)
+	if len(fields) != 2 {
+		return false
+	}
+
+	switch strings.ToLower(fields[0]) {
+	case "approve":
+		GlobalApprovalMgr.ResolveApproval(fields[1], true, "人类管理员已批准操作")
+		log.Printf("[QQ] 已批准任务 %s", fields[1])
+		return true
+	case "reject":
+		GlobalApprovalMgr.ResolveApproval(fields[1], false, "人类管理员认为该操作存在极高风险，已拒绝")
+		log.Printf("[QQ] 已拒绝任务 %s", fields[1])
+		return true
+	default:
+		return false
 	}
 }
 

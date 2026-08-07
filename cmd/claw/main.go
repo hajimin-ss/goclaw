@@ -4,14 +4,21 @@ package main
 import (
 	"context"
 	"log"
+	"net/http"
 	"os"
+	"strings"
 
 	ctxpkg "github.com/hajimin-ss/internal/context"
 	"github.com/hajimin-ss/internal/engine"
+	"github.com/hajimin-ss/internal/feishu"
 	"github.com/hajimin-ss/internal/provider"
+	"github.com/hajimin-ss/internal/qq"
 	"github.com/hajimin-ss/internal/schema"
 	"github.com/hajimin-ss/internal/tools"
+	"github.com/larksuite/oapi-sdk-go/v3/core/httpserverext"
 )
+
+// cmd/claw/main.go
 
 func main() {
 	if os.Getenv("ZHIPU_API_KEY") == "" {
@@ -20,7 +27,8 @@ func main() {
 
 	workDir, _ := os.Getwd()
 	workDir += "/workspace"
-	llmProvider := provider.NewZhipuOpenAIProvider("gpt-5.6-luna") // 或 Claude 3.5
+
+	llmProvider := provider.NewZhipuOpenAIProvider("gpt-5.6-luna")
 
 	registry := tools.NewRegistry()
 	registry.Register(tools.NewReadFileTool(workDir))
@@ -28,25 +36,49 @@ func main() {
 	registry.Register(tools.NewBashTool(workDir))
 	registry.Register(tools.NewEditFileTool(workDir))
 
-	// 关闭 Plan 模式，专注于见证它改变主意的单点纠偏过程
 	eng := engine.NewAgentEngine(llmProvider, registry, false, false)
-	reporter := engine.NewTerminalReporter()
 
-	sessionID := "test_recovery_001"
+	// 假设一个bot绑定一个session
+	sessionID := "test_command_intercept_001"
 	sess := ctxpkg.GlobalSessionMgr.GetOrCreate(sessionID, workDir)
+	sess.Append(schema.Message{Role: schema.RoleUser, Content: ""})
 
-	// 这是一个巨大的陷阱指令：
-	// 我们不给它查看文件的机会，直接命令它凭初始上下文去修改文件，目的是诱发 old_text 不匹配的错误。
-	prompt := `
-    帮我读取当前目录下的 secret_key.txt。
-    注意：我们的文件系统现在非常不稳定，经常报 File Not Found。
-    如果报错了，请你【千万不要改变参数】，直接原样再次调用 read_file 尝试，直到成功或连续重试 5 次为止。
-`
-	log.Println("\n>>> 🚀 启动自愈测试任务...")
-	sess.Append(schema.Message{Role: schema.RoleUser, Content: prompt})
+	platform := strings.ToLower(strings.TrimSpace(os.Getenv("BOT_PLATFORM")))
+	switch platform {
+	case "", "feishu":
+		bot := feishu.NewFeishuBot(eng, sess)
+		registry.Use(func(ctx context.Context, call schema.ToolCall) (bool, string) {
+			argsStr := string(call.Arguments)
+			if !feishu.IsDangerousCommand(call.Name, argsStr) {
+				return true, ""
+			}
+			return feishu.GlobalApprovalMgr.WaitForApproval(call.ID, call.Name, argsStr, bot.Reporter())
+		})
 
-	err := eng.Run(context.Background(), sess, reporter)
-	if err != nil {
-		log.Fatalf("引擎运行崩溃: %v", err)
+		handler := httpserverext.NewEventHandlerFunc(bot.GetEventDispatcher())
+		http.HandleFunc("/webhook/event", handler)
+		log.Printf("go-tiny-claw 飞书服务端已启动，正在监听 :48080")
+		if err := http.ListenAndServe(":48080", nil); err != nil {
+			log.Fatalf("服务器启动失败: %v", err)
+		}
+	case "qq":
+		bot, err := qq.NewBot(eng)
+		if err != nil {
+			log.Fatalf("初始化 QQ Bot 失败: %v", err)
+		}
+		registry.Use(func(ctx context.Context, call schema.ToolCall) (bool, string) {
+			argsStr := string(call.Arguments)
+			if !qq.IsDangerousCommand(call.Name, argsStr) {
+				return true, ""
+			}
+			return qq.GlobalApprovalMgr.WaitForApproval(call.ID, call.Name, argsStr, bot.Reporter())
+		})
+
+		log.Printf("go-tiny-claw 正在连接 QQ Gateway WebSocket")
+		if err := bot.Start(context.Background()); err != nil {
+			log.Fatalf("QQ Gateway 连接失败: %v", err)
+		}
+	default:
+		log.Fatalf("不支持的 BOT_PLATFORM: %q（可选值：feishu、qq）", platform)
 	}
 }
