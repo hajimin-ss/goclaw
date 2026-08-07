@@ -4,22 +4,16 @@ package main
 import (
 	"context"
 	"log"
-	"net/http"
 	"os"
-	"strings"
 
 	ctxpkg "github.com/hajimin-ss/internal/context"
 	"github.com/hajimin-ss/internal/engine"
-	"github.com/hajimin-ss/internal/feishu"
 	"github.com/hajimin-ss/internal/provider"
-	"github.com/hajimin-ss/internal/qq"
 	"github.com/hajimin-ss/internal/schema"
 	"github.com/hajimin-ss/internal/tools"
-	"github.com/larksuite/oapi-sdk-go/v3/core/httpserverext"
 )
 
 // cmd/claw/main.go
-
 func main() {
 	if os.Getenv("ZHIPU_API_KEY") == "" {
 		log.Fatal("请先导出 ZHIPU_API_KEY 环境变量")
@@ -28,57 +22,42 @@ func main() {
 	workDir, _ := os.Getwd()
 	workDir += "/workspace"
 
-	llmProvider := provider.NewZhipuOpenAIProvider("gpt-5.6-luna")
+	llmProvider := provider.NewZhipuOpenAIProvider("gpt-5.6-luna") // Claude 3.5 更佳
+	reporter := engine.NewTerminalReporter()
 
-	registry := tools.NewRegistry()
-	registry.Register(tools.NewReadFileTool(workDir))
-	registry.Register(tools.NewWriteFileTool(workDir))
-	registry.Register(tools.NewBashTool(workDir))
-	registry.Register(tools.NewEditFileTool(workDir))
+	// 【防御沙箱】为子智能体准备受限的只读注册表
+	readOnlyRegistry := tools.NewRegistry()
+	readOnlyRegistry.Register(tools.NewReadFileTool(workDir))
+	readOnlyRegistry.Register(tools.NewBashTool(workDir)) // 允许简单的 grep 等搜索操作
 
-	eng := engine.NewAgentEngine(llmProvider, registry, false, false)
+	// 为主智能体准备全功能注册表
+	mainRegistry := tools.NewRegistry()
+	mainRegistry.Register(tools.NewReadFileTool(workDir))
+	mainRegistry.Register(tools.NewWriteFileTool(workDir))
+	mainRegistry.Register(tools.NewBashTool(workDir))
+	mainRegistry.Register(tools.NewEditFileTool(workDir))
 
-	// 假设一个bot绑定一个session
-	sessionID := "test_command_intercept_001"
+	// 初始化主引擎
+	eng := engine.NewAgentEngine(llmProvider, mainRegistry, false, false)
+
+	// 【核心装配】：将带有 Engine 引用和只读 Registry 的 Subagent 工具注册进主线
+	mainRegistry.Register(tools.NewSubagentTool(eng, readOnlyRegistry, reporter))
+
+	sessionID := "test_subagent_001"
 	sess := ctxpkg.GlobalSessionMgr.GetOrCreate(sessionID, workDir)
-	sess.Append(schema.Message{Role: schema.RoleUser, Content: ""})
 
-	platform := strings.ToLower(strings.TrimSpace(os.Getenv("BOT_PLATFORM")))
-	switch platform {
-	case "", "feishu":
-		bot := feishu.NewFeishuBot(eng, sess)
-		registry.Use(func(ctx context.Context, call schema.ToolCall) (bool, string) {
-			argsStr := string(call.Arguments)
-			if !feishu.IsDangerousCommand(call.Name, argsStr) {
-				return true, ""
-			}
-			return feishu.GlobalApprovalMgr.WaitForApproval(call.ID, call.Name, argsStr, bot.Reporter())
-		})
+	prompt := `
+    我需要你在这个遗留项目里，找到那个“核心密码”。
+    为了防止污染主上下文，请你务必派出子智能体（spawn_subagent）去执行探索任务。
+    你可以让子智能体使用 bash 去查找当前目录（及其所有子目录）下名为 config.txt 的文件。
+    子智能体拿到密码向你汇报后，请你亲自使用 write_file 工具，将密码写在根目录的 answer.txt 里。
+    `
 
-		handler := httpserverext.NewEventHandlerFunc(bot.GetEventDispatcher())
-		http.HandleFunc("/webhook/event", handler)
-		log.Printf("go-tiny-claw 飞书服务端已启动，正在监听 :48080")
-		if err := http.ListenAndServe(":48080", nil); err != nil {
-			log.Fatalf("服务器启动失败: %v", err)
-		}
-	case "qq":
-		bot, err := qq.NewBot(eng)
-		if err != nil {
-			log.Fatalf("初始化 QQ Bot 失败: %v", err)
-		}
-		registry.Use(func(ctx context.Context, call schema.ToolCall) (bool, string) {
-			argsStr := string(call.Arguments)
-			if !qq.IsDangerousCommand(call.Name, argsStr) {
-				return true, ""
-			}
-			return qq.GlobalApprovalMgr.WaitForApproval(call.ID, call.Name, argsStr, bot.Reporter())
-		})
+	log.Println("\n>>> 🚀 启动多智能体协同测试...")
+	sess.Append(schema.Message{Role: schema.RoleUser, Content: prompt})
 
-		log.Printf("go-tiny-claw 正在连接 QQ Gateway WebSocket")
-		if err := bot.Start(context.Background()); err != nil {
-			log.Fatalf("QQ Gateway 连接失败: %v", err)
-		}
-	default:
-		log.Fatalf("不支持的 BOT_PLATFORM: %q（可选值：feishu、qq）", platform)
+	err := eng.Run(context.Background(), sess, reporter)
+	if err != nil {
+		log.Fatalf("引擎运行崩溃: %v", err)
 	}
 }
