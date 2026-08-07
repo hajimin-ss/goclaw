@@ -18,9 +18,9 @@ type ClaudeProvider struct {
 }
 
 func NewClaudeProvider(model string) *ClaudeProvider {
-	apiKey := os.Getenv("ZHIPU_API_KEY")
+	apiKey := os.Getenv("CLAUDE_KEY")
 	if apiKey == "" {
-		panic("请设置 ZHIPU_API_KEY 环境变量")
+		panic("请设置 CLAUDE_KEY 环境变量")
 	}
 	baseURL := "https://open.bigmodel.cn/api/paas/v4/"
 	return &ClaudeProvider{

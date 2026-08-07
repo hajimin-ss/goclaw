@@ -22,13 +22,23 @@ func main() {
 	// 这里你可以任意切换 NewZhipuClaudeProvider 或 NewZhipuOpenAIProvider，效果完全一致！
 	llmProvider := provider.NewOpenAIProvider("gpt-5.4")
 
-	ReadFileTool := tools.NewReadFileTool(workDir)
 	registry := tools.NewRegistry()
-	registry.Register(ReadFileTool)
 
-	eng := engine.NewAgentEngine(llmProvider, registry, workDir, true)
+	registry.Register(tools.NewWriteFileTool(workDir))
+	registry.Register(tools.NewReadFileTool(workDir))
+	registry.Register(tools.NewBashTool(workDir))
 
-	prompt := "请调用工具读取一下当前工作区目录下 hello.txt 文件的内容，它是中文内容，并用一句话向我总结它说了什么"
+	// 实例化核心引擎，关闭慢思考阶段，享受 YOLO 急速模式
+	eng := engine.NewAgentEngine(llmProvider, registry, workDir, false)
+
+	// 发起一个需要连贯物理动作的任务
+	prompt := `
+    请帮我执行以下操作：
+    1. 在powershell中用 bash 查看一下当前文件夹都有什么文件，返回内容。
+    2. 帮我写一个简单的 helloworld.txt 文件,使用UTF-8编码格式输出 "其实我喜欢你，张佳谊"。
+    3. 用 bash 查看这个 txt 文件，并解释内容表达了什么意思。
+    `
+
 	err := eng.Run(context.Background(), prompt)
 	if err != nil {
 		log.Fatalf("引擎运行崩溃: %v", err)
