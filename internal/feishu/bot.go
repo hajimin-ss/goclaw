@@ -8,7 +8,9 @@ import (
 	"os"
 	"strings"
 
+	ctxpkg "github.com/hajimin-ss/internal/context"
 	"github.com/hajimin-ss/internal/engine"
+	"github.com/hajimin-ss/internal/schema"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher"
 	larkim "github.com/larksuite/oapi-sdk-go/v3/service/im/v1"
 
@@ -81,8 +83,15 @@ func (b *FeishuBot) handleAgentRun(chatId string, prompt string) {
 		chatId: chatId,
 	}
 
+	workDir, err := os.Getwd()
+	if err != nil {
+		workDir = "."
+	}
+	session := ctxpkg.GlobalSessionMgr.GetOrCreate("feishu:"+chatId, workDir)
+	session.Append(schema.Message{Role: schema.RoleUser, Content: prompt})
+
 	// 启动引擎！
-	err := b.engine.Run(context.Background(), prompt, reporter)
+	err = b.engine.Run(context.Background(), session, reporter)
 	if err != nil {
 		reporter.sendMsg(fmt.Sprintf("❌ Agent 运行崩溃: %v", err))
 	}

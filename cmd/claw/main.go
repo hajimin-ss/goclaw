@@ -19,28 +19,30 @@ func main() {
 	}
 
 	workDir, _ := os.Getwd()
-	llmProvider := provider.NewZhipuOpenAIProvider("gpt-5.6-luna")
+	workDir += "/workspace"
+	llmProvider := provider.NewZhipuOpenAIProvider("gpt-5.6-luna") // 或 Claude 3.5
 
 	registry := tools.NewRegistry()
 	registry.Register(tools.NewReadFileTool(workDir))
 	registry.Register(tools.NewWriteFileTool(workDir))
 	registry.Register(tools.NewBashTool(workDir))
+	registry.Register(tools.NewEditFileTool(workDir))
 
-	// 实例化引擎 (关闭思考模式以提速)
-	eng := engine.NewAgentEngine(llmProvider, registry, false)
+	// 关闭 Plan 模式，专注于见证它改变主意的单点纠偏过程
+	eng := engine.NewAgentEngine(llmProvider, registry, false, false)
 	reporter := engine.NewTerminalReporter()
 
-	sessionID := "test_oom_protection_001"
+	sessionID := "test_recovery_001"
 	sess := ctxpkg.GlobalSessionMgr.GetOrCreate(sessionID, workDir)
 
-	// 发起一个会导致读取大文件的恶意任务
+	// 这是一个巨大的陷阱指令：
+	// 我们不给它查看文件的机会，直接命令它凭初始上下文去修改文件，目的是诱发 old_text 不匹配的错误。
 	prompt := `
-    请帮我执行以下三个步骤：
-    1. 使用 bash 执行 echo "开始排查日志"
-    2. 使用 read_file 工具读取当前目录下的巨大文件 mock_log.txt
-    3. 使用 bash 执行 date 命令获取当前时间，并告诉我任务全部完成。
-    `
-
+    帮我读取当前目录下的 secret_key.txt。
+    注意：我们的文件系统现在非常不稳定，经常报 File Not Found。
+    如果报错了，请你【千万不要改变参数】，直接原样再次调用 read_file 尝试，直到成功或连续重试 5 次为止。
+`
+	log.Println("\n>>> 🚀 启动自愈测试任务...")
 	sess.Append(schema.Message{Role: schema.RoleUser, Content: prompt})
 
 	err := eng.Run(context.Background(), sess, reporter)

@@ -10,7 +10,9 @@ import (
 	"sync"
 	"time"
 
+	ctxpkg "github.com/hajimin-ss/internal/context"
 	"github.com/hajimin-ss/internal/engine"
+	"github.com/hajimin-ss/internal/schema"
 	"github.com/tencent-connect/botgo"
 	"github.com/tencent-connect/botgo/dto"
 	qqmessage "github.com/tencent-connect/botgo/dto/message"
@@ -78,7 +80,7 @@ func (b *Bot) handleGroupATMessage(_ *dto.WSPayload, data *dto.WSGroupATMessageD
 
 	log.Printf("[QQ] 收到群 %s 的 @ 消息", data.GroupID)
 	reporter := newGroupReporter(b.api, data.GroupID, data.ID)
-	go b.runAgent(prompt, reporter)
+	go b.runAgent(b.getSession("qq:group:"+data.GroupID, prompt), reporter)
 	return nil
 }
 
@@ -94,12 +96,22 @@ func (b *Bot) handleC2CMessage(_ *dto.WSPayload, data *dto.WSC2CMessageData) err
 
 	log.Printf("[QQ] 收到用户 %s 的私聊消息", data.Author.ID)
 	reporter := newC2CReporter(b.api, data.Author.ID, data.ID)
-	go b.runAgent(prompt, reporter)
+	go b.runAgent(b.getSession("qq:c2c:"+data.Author.ID, prompt), reporter)
 	return nil
 }
 
-func (b *Bot) runAgent(prompt string, reporter *Reporter) {
-	if err := b.engine.Run(context.Background(), prompt, reporter); err != nil {
+func (b *Bot) getSession(id, prompt string) *ctxpkg.Session {
+	workDir, err := os.Getwd()
+	if err != nil {
+		workDir = "."
+	}
+	session := ctxpkg.GlobalSessionMgr.GetOrCreate(id, workDir)
+	session.Append(schema.Message{Role: schema.RoleUser, Content: prompt})
+	return session
+}
+
+func (b *Bot) runAgent(session *ctxpkg.Session, reporter *Reporter) {
+	if err := b.engine.Run(context.Background(), session, reporter); err != nil {
 		reporter.send(fmt.Sprintf("Agent 运行失败: %v", err))
 	}
 }
