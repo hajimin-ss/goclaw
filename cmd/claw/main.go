@@ -28,15 +28,19 @@ func main() {
 	registry.Register(tools.NewReadFileTool(workDir))
 	registry.Register(tools.NewBashTool(workDir))
 
+	registry.Register(tools.NewEditFileTool(workDir))
+
 	// 实例化核心引擎，关闭慢思考阶段，享受 YOLO 急速模式
 	eng := engine.NewAgentEngine(llmProvider, registry, workDir, false)
 
 	// 发起一个需要连贯物理动作的任务
 	prompt := `
-    请帮我执行以下操作：
-    1. 在powershell中用 bash 查看一下当前文件夹都有什么文件，返回内容。
-    2. 帮我写一个简单的 helloworld.txt 文件,使用UTF-8编码格式输出 "其实我喜欢你，张佳谊"。
-    3. 用 bash 查看这个 txt 文件，并解释内容表达了什么意思。
+    我当前目录下有一个 test.go 文件。
+    请帮我把里面 "TODO: 增加鉴权逻辑" 下面的那个 if 语句，整个替换为：
+    if user == nil {
+        fmt.Println("Forbidden!")
+        return
+    }
     `
 
 	err := eng.Run(context.Background(), prompt)
