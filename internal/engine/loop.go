@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"sync"
 
 	"github.com/hajimin-ss/internal/provider"
 	"github.com/hajimin-ss/internal/schema"
@@ -83,25 +84,42 @@ func (e *AgentEngine) Run(ctx context.Context, userPrompt string) error {
 
 		log.Printf("[Engine] 模型请求调用 %d 个工具...\n", len(actionResp.ToolCalls))
 
-		for _, toolCall := range actionResp.ToolCalls {
-			log.Printf("  -> 🛠️ 执行工具: %s, 参数: %s\n", toolCall.Name, string(toolCall.Arguments))
+		//为工具开辟返回schema空间
+		observMsg := make([]schema.Message, len(actionResp.ToolCalls))
+		//创建 waitgroup用于阻塞等待所有协程完成
+		var wag sync.WaitGroup
 
-			result := e.registry.Execute(ctx, toolCall)
+		for id, toolCall := range actionResp.ToolCalls {
+			wag.Add(1)
+			//并发 调用工具
+			go func(id int, tool schema.ToolCall) {
+				//协程结束就关闭 计数器减一
+				defer wag.Done()
+				log.Printf("  -> [Go-%d] 🛠️ 触发并行执行: %s\n", id, tool.Name)
 
-			if result.IsError {
-				log.Printf("  -> ❌ 工具执行报错: %s\n", result.Output)
-			} else {
-				log.Printf("  -> ✅ 工具执行成功 (返回 %d 字节)\n", len(result.Output))
-			}
+				result := e.registry.Execute(ctx, tool)
 
-			observationMsg := schema.Message{
-				Role:       schema.RoleUser,
-				Content:    result.Output,
-				ToolCallID: toolCall.ID,
-			}
-			contextHistory = append(contextHistory, observationMsg)
+				if result.IsError {
+					log.Printf("  -> ❌ 工具执行报错: %s\n", result.Output)
+				} else {
+					log.Printf("  -> ✅ 工具执行成功 (返回 %d 字节)\n", len(result.Output))
+				}
+
+				observationMsg := schema.Message{
+					Role:       schema.RoleUser,
+					Content:    result.Output,
+					ToolCallID: toolCall.ID,
+				}
+				observMsg[id] = observationMsg
+			}(id, toolCall)
+		}
+
+		//等待全部协程结束
+		wag.Wait()
+		log.Println("[Engine] 所有并发工具执行完毕，开始聚合观察结果 (Observation)...")
+		for _, msg := range observMsg {
+			contextHistory = append(contextHistory, msg)
 		}
 	}
-
 	return nil
 }
